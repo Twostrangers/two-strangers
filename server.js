@@ -22,6 +22,24 @@ const kvCounts={};
 function refCount(id){ return Math.max(Array.isArray(refs[id])?refs[id].length:0, kvCounts[id]||0); }
 function kvFetch(id){ if(!id)return; https.get(KV+'/count?id='+encodeURIComponent(id),r=>{let d='';r.on('data',c=>d+=c);r.on('end',()=>{try{kvCounts[id]=JSON.parse(d).count||0;}catch{}});}).on('error',()=>{}); }
 function kvAdd(to,from){ const body=JSON.stringify({to,from,key:'ts-inv-2026-x7k9'}); const rq=https.request(KV+'/add',{method:'POST',headers:{'Content-Type':'application/json','Content-Length':Buffer.byteLength(body)}},r=>{let d='';r.on('data',c=>d+=c);r.on('end',()=>{try{kvCounts[to]=JSON.parse(d).count||kvCounts[to];}catch{}});}); rq.on('error',()=>{}); rq.end(body); }
+const EVENT_KV=process.env.EVENT_KV_URL||'https://twostrangers-event.cazacaza656.workers.dev';
+const eventHttp=EVENT_KV.startsWith('http://')?http:https;
+const eventVipUntil={};
+function eventVipFetch(id){ if(!id)return; eventHttp.get(EVENT_KV+'/vip?uid='+encodeURIComponent(id),r=>{let d='';r.on('data',c=>d+=c);r.on('end',()=>{try{const j=JSON.parse(d);eventVipUntil[id]=j.vip?j.until:0;}catch{}});}).on('error',()=>{}); }
+function eventVip(id){ return !!(id && eventVipUntil[id] && eventVipUntil[id]>Date.now()); }
+function eventTalk(a,b){ const body=JSON.stringify({a,b,key:'ts-inv-2026-x7k9'}); const rq=eventHttp.request(EVENT_KV+'/talk',{method:'POST',headers:{'Content-Type':'application/json','Content-Length':Buffer.byteLength(body)}},r=>{r.resume();}); rq.on('error',()=>{}); rq.end(body); }
+function markTalked(ws){
+  try{
+    if(!ws.partnerId||ws.room)return;
+    const partner=clients.get(ws.partnerId);
+    if(!partner||partner.room)return;
+    ws.talkedPartnerId=partner.id;
+    if(partner.talkedPartnerId===ws.id && !ws.talkCounted && ws.uid && partner.uid && ws.uid!==partner.uid){
+      ws.talkCounted=true; partner.talkCounted=true;
+      eventTalk(ws.uid,partner.uid);
+    }
+  }catch(e){}
+}
 function vipTier(id){ const n = refCount(id); return n>=10 ? 'gold' : n>=5 ? 'silver' : n>=3 ? 'bronze' : null; }
 function saveRefs(){ try { fs.writeFileSync(REFS_FILE, JSON.stringify({refs, credited})); } catch {} }
 // An invite counts ONLY from a live socket that is actually matched in a chat,
@@ -217,10 +235,10 @@ function broadcastOnline() {
 
 function unpair(ws, notifyPartner, allowRematch=true) {
   const partnerId = ws.partnerId;
-  ws.partnerId = null; ws.rematchVote=false; ws.rematchAsk=false;
+  ws.partnerId = null; ws.rematchVote=false; ws.rematchAsk=false; ws.talkedPartnerId=null; ws.talkCounted=false;
   if (partnerId && clients.has(partnerId)) {
     const partner = clients.get(partnerId);
-    partner.partnerId = null; partner.rematchVote=false; partner.rematchAsk=false;
+    partner.partnerId = null; partner.rematchVote=false; partner.rematchAsk=false; partner.talkedPartnerId=null; partner.talkCounted=false;
     if (allowRematch) {
       ws.rematchWith = partnerId; partner.rematchWith = ws.id;
       ws.rematchUntil = partner.rematchUntil = Date.now()+60000;
@@ -233,7 +251,7 @@ function unpair(ws, notifyPartner, allowRematch=true) {
 }
 function pairUp(a,b){
   removeFromQueue(a.id); removeFromQueue(b.id);
-  a.partnerId=b.id; b.partnerId=a.id; a.lastPartnerId=b.id; b.lastPartnerId=a.id;
+  a.partnerId=b.id; b.partnerId=a.id; a.lastPartnerId=b.id; b.lastPartnerId=a.id; a.talkedPartnerId=b.talkedPartnerId=null; a.talkCounted=b.talkCounted=false;
   a.rematchWith=b.rematchWith=null; a.rematchAsk=b.rematchAsk=false; a.rematchUntil=b.rematchUntil=0;
   if (a.sessionToken) { const x=sessions.get(a.sessionToken); if(x) x.partnerId=b.id; }
   if (b.sessionToken) { const x=sessions.get(b.sessionToken); if(x) x.partnerId=a.id; }
@@ -268,6 +286,7 @@ function tryMatch(ws) {
     queue.splice(i,1);
     ws.partnerId = candId;
     cand.partnerId = ws.id;
+    ws.talkedPartnerId=cand.talkedPartnerId=null; ws.talkCounted=cand.talkCounted=false;
     ws.lastPartnerId = candId;
     cand.lastPartnerId = ws.id;
     ws.rematchWith=cand.rematchWith=null; ws.rematchAsk=cand.rematchAsk=false; ws.rematchUntil=cand.rematchUntil=0;
@@ -275,7 +294,7 @@ function tryMatch(ws) {
     if (cand.sessionToken) { const b=sessions.get(cand.sessionToken); if(b) b.partnerId=ws.id; }
     send(ws, { t: 'matched', country: cand.country || null });
     send(cand, { t: 'matched', country: ws.country || null });
-    const tierWs = ws.owner ? 'owner' : vipTier(ws.uid), tierCand = cand.owner ? 'owner' : vipTier(cand.uid);
+    const tierWs = ws.owner ? 'owner' : (vipTier(ws.uid) || (eventVip(ws.uid)?'event':null)), tierCand = cand.owner ? 'owner' : (vipTier(cand.uid) || (eventVip(cand.uid)?'event':null));
     if (tierWs) { send(ws, { t: 'vip', tier: tierWs, country: ws.country || null }); send(cand, { t: 'vip', tier: tierWs, country: ws.country || null }); }
     if (tierCand) { send(cand, { t: 'vip', tier: tierCand, country: cand.country || null }); send(ws, { t: 'vip', tier: tierCand, country: cand.country || null }); }
     return;
@@ -306,7 +325,7 @@ wss.on('connection', (ws, req) => {
     if (!m || typeof m.t !== 'string') return;
 
     if (m.t === 'uid' && m.uid) {
-      ws.uid = String(m.uid).slice(0, 32); kvFetch(ws.uid); ws.owner = !!m.owner && require('crypto').createHash('sha256').update(String(m.owner)).digest('hex') === 'df83376b496a88a82b253766479e69705e57e2a2ad4d59f754da3e73e1ff183f';
+      ws.uid = String(m.uid).slice(0, 32); kvFetch(ws.uid); eventVipFetch(ws.uid); ws.owner = !!m.owner && require('crypto').createHash('sha256').update(String(m.owner)).digest('hex') === 'df83376b496a88a82b253766479e69705e57e2a2ad4d59f754da3e73e1ff183f';
     } else if (m.t === 'ref' && m.to) {
       creditRef(ws, String(m.to).slice(0, 32));
     } else if (m.t === 'session' && m.token) {
@@ -347,7 +366,7 @@ wss.on('connection', (ws, req) => {
       ws.msgTimes = ws.msgTimes.filter((x) => now - x < 5000);
       if (ws.msgTimes.length >= 60) { send(ws, { t: 'slow_down' }); return; }
       ws.msgTimes.push(now);
-      send(clients.get(ws.partnerId), { t: 'msg', text, id: String(m.id||'').slice(0,40), reply: m.reply ? { id:String(m.reply.id||'').slice(0,40), text:String(m.reply.text||'').slice(0,200) } : null });
+      send(clients.get(ws.partnerId), { t: 'msg', text, id: String(m.id||'').slice(0,40), reply: m.reply ? { id:String(m.reply.id||'').slice(0,40), text:String(m.reply.text||'').slice(0,200) } : null }); markTalked(ws);
     } else if (m.t === 'voice') {
       const data = String(m.data || '');
       if (ws.partnerId && data.startsWith('data:audio/') && data.length < 6000000) {
