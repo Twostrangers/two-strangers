@@ -1,15 +1,20 @@
 {
-  "name": "strange-talk",
+  "name": "two-strangers",
   "version": "1.0.0",
   "description": "Anonymous random stranger text chat",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node test.js"
+    "test": "node --check server.js"
   },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
+  "keywords": [
+    "websocket",
+    "ws",
+    "chat",
+    "anonymous-chat"
+  ],
+  "author": "Twostrangers",
+  "license": "MIT",
   "dependencies": {
     "ws": "^8.23.2"
   },
